@@ -83,7 +83,7 @@ orca_native_titlebar() {
 	local renderer=opt/Orca/resources/app.asar.unpacked/out/renderer
 	local old='process.platform===`linux`?{frame:!1}:{}'
 	local new='process.platform===`linux`?{frame:!0}:{}'
-	local size css
+	local size css name oldsize newsize
 
 	[[ $(orca_count "${old}" "${asar}") == 1 ]] || die "frame option not found in app.asar"
 	# Same-length edit keeps asar offsets valid; Orca ships with the
@@ -98,11 +98,26 @@ orca_native_titlebar() {
 	[[ $(wc -l <<< "${css}") == 1 && -f ${renderer}/${css} ]] || die "renderer stylesheet not found"
 	[[ $(orca_count 'className:`window-controls`' "${renderer}"/assets/App-*.js) == 1 ]] ||
 		die "window controls not found"
+	oldsize=$(stat -c %s "${renderer}/${css}") || die
 	# Override the inline --window-controls-* values the renderer sets.
 	cat >> "${renderer}/${css}" <<-EOF || die
 		.window-controls{display:none!important}
 		:root{--window-controls-width:0px!important;--window-controls-height:0px!important}
 	EOF
+	newsize=$(stat -c %s "${renderer}/${css}") || die
+
+	# Electron serves an unpacked file only up to the size recorded in the
+	# asar header, so record the new size. Same digit count keeps the
+	# header length unchanged.
+	name=${css#assets/}
+	[[ ${#newsize} == ${#oldsize} ]] || die "stylesheet size changed digit count"
+	[[ $(orca_count "\"${name}\":{\"size\":${oldsize}," "${asar}") == 1 ]] ||
+		die "stylesheet entry not found in app.asar header"
+	sed -i -e "s/\"${name//./\\.}\":{\"size\":${oldsize},/\"${name}\":{\"size\":${newsize},/" \
+		"${asar}" || die
+	[[ $(orca_count "\"${name}\":{\"size\":${newsize}," "${asar}") == 1 ]] ||
+		die "stylesheet size patch failed"
+	[[ $(stat -c %s "${asar}") == "${size}" ]] || die "app.asar size changed"
 }
 
 src_install() {
