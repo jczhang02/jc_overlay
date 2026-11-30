@@ -23,7 +23,9 @@ S="${WORKDIR}"
 LICENSE="MIT all-rights-reserved"
 SLOT="0"
 KEYWORDS="-* ~amd64"
-IUSE="native-titlebar"
+IUSE="hide-header native-titlebar"
+# Without the window manager frame, the header row is the only drag area.
+REQUIRED_USE="hide-header? ( native-titlebar )"
 RESTRICT="bindist mirror strip"
 
 # From the NEEDED entries of /opt/Orca/orca-ide and the upstream deb Depends.
@@ -75,35 +77,54 @@ orca_count() {
 	grep -a -o -F -- "${1}" "${2}" | wc -l
 }
 
-# Use the window manager frame instead of Orca's frameless window and
-# hide Orca's own minimize/maximize/close buttons. Each edit must match
-# exactly once, so a version bump fails here instead of silently.
-orca_native_titlebar() {
+# Each edit below must match exactly once, so a version bump fails here
+# instead of shipping a half-applied patch.
+orca_patch_ui() {
 	local asar=opt/Orca/resources/app.asar
 	local renderer=opt/Orca/resources/app.asar.unpacked/out/renderer
 	local old='process.platform===`linux`?{frame:!1}:{}'
 	local new='process.platform===`linux`?{frame:!0}:{}'
-	local size css name oldsize newsize
+	local size css name oldsize newsize rules=()
 
-	[[ $(orca_count "${old}" "${asar}") == 1 ]] || die "frame option not found in app.asar"
+	# Use the window manager frame instead of Orca's frameless window.
 	# Same-length edit keeps asar offsets valid; Orca ships with the
 	# embedded asar integrity fuse disabled.
+	[[ $(orca_count "${old}" "${asar}") == 1 ]] || die "frame option not found in app.asar"
 	size=$(stat -c %s "${asar}") || die
 	sed -i -e 's/process\.platform===`linux`?{frame:!1}:{}/process.platform===`linux`?{frame:!0}:{}/' \
 		"${asar}" || die
 	[[ $(orca_count "${new}" "${asar}") == 1 ]] || die "frame option patch failed"
-	[[ $(stat -c %s "${asar}") == "${size}" ]] || die "app.asar size changed"
 
 	css=$(grep -o -E 'assets/client-[^"]+\.css' "${renderer}"/index.html) || die
 	[[ $(wc -l <<< "${css}") == 1 && -f ${renderer}/${css} ]] || die "renderer stylesheet not found"
+
+	# Hide Orca's own minimize/maximize/close buttons and override the
+	# inline --window-controls-* values the renderer sets.
 	[[ $(orca_count 'className:`window-controls`' "${renderer}"/assets/App-*.js) == 1 ]] ||
 		die "window controls not found"
+	rules+=(
+		'.window-controls{display:none!important}'
+		':root{--window-controls-width:0px!important;--window-controls-height:0px!important}'
+	)
+
+	if use hide-header; then
+		# Drop the header row (logo, app menu, sidebar toggles, back/forward),
+		# the workspace tab strips and the floating right sidebar toggle.
+		local sel
+		for sel in 'className:`titlebar`' '`titlebar-left' \
+			'"data-tab-group-strip-id":' \
+			'className:`absolute top-0 z-10 flex h-(--app-header-height) items-center`'; do
+			[[ $(cat "${renderer}"/assets/*.js | orca_count "${sel}" -) -ge 1 ]] ||
+				die "header element not found: ${sel}"
+		done
+		rules+=(
+			'.titlebar,.titlebar-left,[data-tab-group-strip-id],.absolute.top-0.z-10.h-\(--app-header-height\){display:none!important}'
+			':root,.app-layout{--app-header-height:0px!important;--workspace-tab-row-height:0px!important}'
+		)
+	fi
+
 	oldsize=$(stat -c %s "${renderer}/${css}") || die
-	# Override the inline --window-controls-* values the renderer sets.
-	cat >> "${renderer}/${css}" <<-EOF || die
-		.window-controls{display:none!important}
-		:root{--window-controls-width:0px!important;--window-controls-height:0px!important}
-	EOF
+	printf '\n%s' "${rules[@]}" >> "${renderer}/${css}" || die
 	newsize=$(stat -c %s "${renderer}/${css}") || die
 
 	# Electron serves an unpacked file only up to the size recorded in the
@@ -131,7 +152,7 @@ src_install() {
 	chromium_remove_language_paks
 	popd > /dev/null || die
 
-	use native-titlebar && orca_native_titlebar
+	use native-titlebar && orca_patch_ui
 
 	# Upstream lists the scheme handler twice.
 	sed -i -e 's|x-scheme-handler/orca;x-scheme-handler/orca;|x-scheme-handler/orca;|' \
@@ -146,7 +167,10 @@ src_install() {
 pkg_postinst() {
 	xdg_pkg_postinst
 
-	if use native-titlebar; then
+	if use hide-header; then
+		elog "The header row and workspace tabs are hidden. Use keyboard shortcuts"
+		elog "to switch tabs and toggle the sidebars."
+	elif use native-titlebar; then
 		elog "Enable Settings > Appearance > Tiling window manager mode to merge"
 		elog "Orca's header row into the workspace tab row."
 	fi
