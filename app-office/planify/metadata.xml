@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE pkgmetadata SYSTEM "https://www.gentoo.org/dtd/metadata.dtd">
+<pkgmetadata>
+	<maintainer type="person">
+		<email>chengrui0727@gmail.com</email>
+		<name>JC Zhang</name>
+	</maintainer>
+	<longdescription lang="en">
+		Planify is a GTK4 and libadwaita task manager that syncs with Todoist,
+		Nextcloud and CalDAV servers and also works offline. The bundled chrono
+		natural-language date parser subproject is built and installed with it.
+	</longdescription>
+	<use>
+		<flag name="gnome-online-accounts">Detect Nextcloud and CalDAV accounts from <pkg>net-libs/gnome-online-accounts</pkg></flag>
+		<flag name="portal">Use <pkg>dev-libs/libportal</pkg> for background running and autostart</flag>
+	</use>
+	<upstream>
+		<remote-id type="github">alainm23/planify</remote-id>
+		<bugs-to>https://github.com/alainm23/planify/issues</bugs-to>
+		<changelog>https://github.com/alainm23/planify/releases</changelog>
+	</upstream>
+</pkgmetadata>
