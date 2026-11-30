@@ -23,6 +23,7 @@ S="${WORKDIR}"
 LICENSE="MIT all-rights-reserved"
 SLOT="0"
 KEYWORDS="-* ~amd64"
+IUSE="native-titlebar"
 RESTRICT="bindist mirror strip"
 
 # From the NEEDED entries of /opt/Orca/orca-ide and the upstream deb Depends.
@@ -69,6 +70,41 @@ src_unpack() {
 	:
 }
 
+# Count fixed-string matches, also inside the binary app.asar.
+orca_count() {
+	grep -a -o -F -- "${1}" "${2}" | wc -l
+}
+
+# Use the window manager frame instead of Orca's frameless window and
+# hide Orca's own minimize/maximize/close buttons. Each edit must match
+# exactly once, so a version bump fails here instead of silently.
+orca_native_titlebar() {
+	local asar=opt/Orca/resources/app.asar
+	local renderer=opt/Orca/resources/app.asar.unpacked/out/renderer
+	local old='process.platform===`linux`?{frame:!1}:{}'
+	local new='process.platform===`linux`?{frame:!0}:{}'
+	local size css
+
+	[[ $(orca_count "${old}" "${asar}") == 1 ]] || die "frame option not found in app.asar"
+	# Same-length edit keeps asar offsets valid; Orca ships with the
+	# embedded asar integrity fuse disabled.
+	size=$(stat -c %s "${asar}") || die
+	sed -i -e 's/process\.platform===`linux`?{frame:!1}:{}/process.platform===`linux`?{frame:!0}:{}/' \
+		"${asar}" || die
+	[[ $(orca_count "${new}" "${asar}") == 1 ]] || die "frame option patch failed"
+	[[ $(stat -c %s "${asar}") == "${size}" ]] || die "app.asar size changed"
+
+	css=$(grep -o -E 'assets/client-[^"]+\.css' "${renderer}"/index.html) || die
+	[[ $(wc -l <<< "${css}") == 1 && -f ${renderer}/${css} ]] || die "renderer stylesheet not found"
+	[[ $(orca_count 'className:`window-controls`' "${renderer}"/assets/App-*.js) == 1 ]] ||
+		die "window controls not found"
+	# Override the inline --window-controls-* values the renderer sets.
+	cat >> "${renderer}/${css}" <<-EOF || die
+		.window-controls{display:none!important}
+		:root{--window-controls-width:0px!important;--window-controls-height:0px!important}
+	EOF
+}
+
 src_install() {
 	dodir /
 	cd "${ED}" || die
@@ -79,6 +115,8 @@ src_install() {
 	pushd opt/Orca/locales > /dev/null || die
 	chromium_remove_language_paks
 	popd > /dev/null || die
+
+	use native-titlebar && orca_native_titlebar
 
 	# Upstream lists the scheme handler twice.
 	sed -i -e 's|x-scheme-handler/orca;x-scheme-handler/orca;|x-scheme-handler/orca;|' \
@@ -92,6 +130,11 @@ src_install() {
 
 pkg_postinst() {
 	xdg_pkg_postinst
+
+	if use native-titlebar; then
+		elog "Enable Settings > Appearance > Tiling window manager mode to merge"
+		elog "Orca's header row into the workspace tab row."
+	fi
 
 	# Upstream deb Depends lists these for the Linux computer-use runtime
 	# (resources/computer-use-linux/runtime.py).

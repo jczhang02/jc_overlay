@@ -11,6 +11,9 @@
 		package repacks the upstream deb; upstream names the Linux build
 		orca-ide to avoid a clash with the GNOME Orca screen reader.
 	</longdescription>
+	<use>
+		<flag name="native-titlebar">Patch the app to use the window manager title bar instead of its frameless window and built-in window buttons</flag>
+	</use>
 	<upstream>
 		<remote-id type="github">stablyai/orca</remote-id>
 		<bugs-to>https://github.com/stablyai/orca/issues</bugs-to>
