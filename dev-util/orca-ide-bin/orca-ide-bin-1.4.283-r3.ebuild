@@ -23,9 +23,7 @@ S="${WORKDIR}"
 LICENSE="MIT all-rights-reserved"
 SLOT="0"
 KEYWORDS="-* ~amd64"
-IUSE="hide-header native-titlebar"
-# Without the window manager frame, the header row is the only drag area.
-REQUIRED_USE="hide-header? ( native-titlebar )"
+IUSE="native-titlebar"
 RESTRICT="bindist mirror strip"
 
 # From the NEEDED entries of /opt/Orca/orca-ide and the upstream deb Depends.
@@ -107,22 +105,6 @@ orca_patch_ui() {
 		':root{--window-controls-width:0px!important;--window-controls-height:0px!important}'
 	)
 
-	if use hide-header; then
-		# Drop the header row (logo, app menu, sidebar toggles, back/forward),
-		# the workspace tab strips and the floating right sidebar toggle.
-		local sel
-		for sel in 'className:`titlebar`' '`titlebar-left' \
-			'"data-tab-group-strip-id":' \
-			'className:`absolute top-0 z-10 flex h-(--app-header-height) items-center`'; do
-			[[ $(cat "${renderer}"/assets/*.js | orca_count "${sel}" -) -ge 1 ]] ||
-				die "header element not found: ${sel}"
-		done
-		rules+=(
-			'.titlebar,.titlebar-left,[data-tab-group-strip-id],.absolute.top-0.z-10.h-\(--app-header-height\){display:none!important}'
-			':root,.app-layout{--app-header-height:0px!important;--workspace-tab-row-height:0px!important}'
-		)
-	fi
-
 	oldsize=$(stat -c %s "${renderer}/${css}") || die
 	printf '\n%s' "${rules[@]}" >> "${renderer}/${css}" || die
 	newsize=$(stat -c %s "${renderer}/${css}") || die
@@ -167,10 +149,7 @@ src_install() {
 pkg_postinst() {
 	xdg_pkg_postinst
 
-	if use hide-header; then
-		elog "The header row and workspace tabs are hidden. Use keyboard shortcuts"
-		elog "to switch tabs and toggle the sidebars."
-	elif use native-titlebar; then
+	if use native-titlebar; then
 		elog "Enable Settings > Appearance > Tiling window manager mode to merge"
 		elog "Orca's header row into the workspace tab row."
 	fi

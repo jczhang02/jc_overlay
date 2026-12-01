@@ -12,7 +12,6 @@
 		orca-ide to avoid a clash with the GNOME Orca screen reader.
 	</longdescription>
 	<use>
-		<flag name="hide-header">Hide the header row, workspace tab strips and floating sidebar toggle; requires the native title bar</flag>
 		<flag name="native-titlebar">Patch the app to use the window manager title bar instead of its frameless window and built-in window buttons</flag>
 	</use>
 	<upstream>
