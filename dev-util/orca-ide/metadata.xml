@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE pkgmetadata SYSTEM "https://www.gentoo.org/dtd/metadata.dtd">
+<pkgmetadata>
+	<maintainer type="person">
+		<email>chengrui0727@gmail.com</email>
+		<name>JC Zhang</name>
+	</maintainer>
+	<longdescription lang="en">
+		Orca is an Electron desktop app for running several coding agents
+		(Claude Code, Codex and others) in parallel git worktrees. This
+		package builds it from source with pnpm (network access during the
+		build) and patches Linux windows to draw the desktop's native caption
+		buttons over Orca's header. Upstream names the Linux build orca-ide
+		to avoid a clash with the GNOME Orca screen reader.
+	</longdescription>
+	<use>
+		<flag name="remote">Install the remote-host deployment template (prebuilt orcad payloads for SSH hosts) from the matching upstream deb</flag>
+	</use>
+	<upstream>
+		<remote-id type="github">stablyai/orca</remote-id>
+		<bugs-to>https://github.com/stablyai/orca/issues</bugs-to>
+		<changelog>https://github.com/stablyai/orca/releases</changelog>
+	</upstream>
+</pkgmetadata>

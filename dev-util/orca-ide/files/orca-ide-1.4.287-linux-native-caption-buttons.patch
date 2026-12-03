@@ -1,0 +1,602 @@
+diff --git a/src/main/window/createMainWindow.ts b/src/main/window/createMainWindow.ts
+index 55cdf6a82ac..5d74fb05457 100644
+--- a/src/main/window/createMainWindow.ts
++++ b/src/main/window/createMainWindow.ts
+@@ -12,6 +12,11 @@ import {
+   resolveWindowMaterial
+ } from '../../shared/app-lifecycle/windows/window-material'
+ import { windowMaterialOptions } from './presentation/window-material-options'
++import { NATIVE_CAPTION_OVERLAY_ARGUMENT } from '../../shared/app-lifecycle/windows/native-caption-overlay-argument'
++import {
++  installLinuxTitleBarOverlay,
++  linuxTitleBarOptions
++} from './presentation/linux-window-controls-overlay'
+ import { rememberWindowMaterial } from './presentation/window-material-suppression'
+ import { markSystemSessionEnding } from '../crash-reporting/process-exits/expected-teardown-state'
+ import { recordDurableCrashBreadcrumb } from '../crash-reporting/breadcrumbs/durable-crash-breadcrumb'
+@@ -124,6 +129,8 @@ export function createMainWindow(
+   )
+ 
+   const pumpHiddenFrames = shouldPumpHiddenWindowFrames(process.env, process.platform)
++  const nativeCaptionOverlay =
++    process.platform === 'linux' && settings?.linuxTilingWindowMode !== true
+   const mainWindow = new BrowserWindow({
+     width: savedBounds?.width ?? defaultBounds.width,
+     height: savedBounds?.height ?? defaultBounds.height,
+@@ -148,9 +155,8 @@ export function createMainWindow(
+         : process.platform === 'win32'
+           ? 'hidden'
+           : undefined,
+-    // Linux ignores hidden titleBarStyle; remove its native frame to avoid duplicate titlebars.
+-    ...(process.platform === 'linux' ? { frame: false } : {}),
+-    // Start at 1x traffic-light position; syncTrafficLightPosition follows zoom.
++    ...(process.platform === 'linux' ? linuxTitleBarOptions(nativeCaptionOverlay) : {}),
++    // Start at 1x traffic-light position; syncNativeTitlebarButtons follows zoom.
+     ...(process.platform === 'darwin'
+       ? {
+           trafficLightPosition: {
+@@ -169,11 +175,15 @@ export function createMainWindow(
+         formatBrowserClientHostIdArgument(getBrowserClientHostId()),
+         ...(windowMaterial === 'off' ? [] : [formatWindowMaterialArgument(windowMaterial)]),
+         ...(pumpHiddenFrames ? [formatHiddenWindowFramePumpArgument()] : []),
++        ...(nativeCaptionOverlay ? [NATIVE_CAPTION_OVERLAY_ARGUMENT] : []),
+         ...wslHostsWindowArguments()
+       ]
+     }
+   })
+   rememberWindowMaterial(mainWindow, windowMaterial)
++  if (nativeCaptionOverlay) {
++    installLinuxTitleBarOverlay(mainWindow)
++  }
+   mainWindow.setMaxListeners(WEB_CONTENTS_MAX_LISTENERS_PER_EVENT)
+   mainWindow.webContents.setMaxListeners(WEB_CONTENTS_MAX_LISTENERS_PER_EVENT)
+   const rendererWebContentsId = mainWindow.webContents.id
+diff --git a/src/main/window/main-window/main-window-close-lifecycle.ts b/src/main/window/main-window/main-window-close-lifecycle.ts
+index cbcda8fb43e..ae71dccd182 100644
+--- a/src/main/window/main-window/main-window-close-lifecycle.ts
++++ b/src/main/window/main-window/main-window-close-lifecycle.ts
+@@ -6,7 +6,7 @@ import { resolveWindowCloseAction } from './window-close-decision'
+ import type { CreateMainWindowOptions } from './main-window-contracts'
+ import type { MainWindowFocusLifecycle } from './main-window-focus-lifecycle'
+ import type { MainWindowStateLifecycle } from './main-window-state-lifecycle'
+-import { syncTrafficLightPosition } from './main-window-visual-lifecycle'
++import { syncNativeTitlebarButtons } from './main-window-visual-lifecycle'
+ import { consumeUserQuitWindowClose } from './user-quit-window-close'
+ import {
+   getWindowCloseInFlight,
+@@ -223,7 +223,7 @@ export function installMainWindowCloseLifecycle(args: {
+   }
+   const trafficLightChannel = 'ui:sync-traffic-lights'
+   const onSyncTrafficLights = (_event: Electron.IpcMainEvent, zoomFactor: number): void => {
+-    syncTrafficLightPosition(mainWindow, zoomFactor)
++    syncNativeTitlebarButtons(mainWindow, zoomFactor)
+   }
+   ipcMain.on(trafficLightChannel, onSyncTrafficLights)
+ 
+diff --git a/src/main/window/main-window/main-window-state-lifecycle.ts b/src/main/window/main-window/main-window-state-lifecycle.ts
+index 5eb8d2eb5db..6949faf196b 100644
+--- a/src/main/window/main-window/main-window-state-lifecycle.ts
++++ b/src/main/window/main-window/main-window-state-lifecycle.ts
+@@ -6,7 +6,7 @@ import {
+   isWindowlessLaunch,
+   showWindowWithoutStealingFocus
+ } from '../activation/foreground-activation-policy'
+-import { MIN_HEIGHT, MIN_WIDTH, syncTrafficLightPosition } from './main-window-visual-lifecycle'
++import { MIN_HEIGHT, MIN_WIDTH, syncNativeTitlebarButtons } from './main-window-visual-lifecycle'
+ 
+ export type MainWindowStateLifecycle = {
+   clearInitialRevealFallbackTimer: () => void
+@@ -35,10 +35,7 @@ export function installMainWindowStateLifecycle(args: {
+   mainWindow.webContents.on('dom-ready', () => {
+     const level = nativeSettings?.getUI().uiZoomLevel ?? 0
+     mainWindow.webContents.setZoomLevel(level)
+-    // Native traffic lights do not scale with CSS zoom; align them with the titlebar on startup.
+-    if (process.platform === 'darwin') {
+-      syncTrafficLightPosition(mainWindow, uiZoomFactorFromLevel(level))
+-    }
++    syncNativeTitlebarButtons(mainWindow, uiZoomFactorFromLevel(level))
+   })
+ 
+   // Electron 41/macOS reemits ready-to-show for webview creation; run initial maximize only once (#591).
+diff --git a/src/main/window/main-window/main-window-visual-lifecycle.ts b/src/main/window/main-window/main-window-visual-lifecycle.ts
+index 8b5ee92bb21..f2042b646fb 100644
+--- a/src/main/window/main-window/main-window-visual-lifecycle.ts
++++ b/src/main/window/main-window/main-window-visual-lifecycle.ts
+@@ -1,5 +1,6 @@
+ import { ipcMain, type BrowserWindow } from 'electron'
+ import { isMacosTahoeOrNewer } from '../desktop-integration/macos-tahoe-release'
++import { syncLinuxTitleBarOverlay } from '../presentation/linux-window-controls-overlay'
+ 
+ const activeRepaintJiggles = new WeakSet<BrowserWindow>()
+ export function forceRepaint(window: BrowserWindow): void {
+@@ -99,7 +100,12 @@ export const TRAFFIC_LIGHT_X = 16
+ export const MIN_WIDTH = 600
+ export const MIN_HEIGHT = 400
+ 
+-export function syncTrafficLightPosition(win: BrowserWindow, zoomFactor: number): void {
++/** Native titlebar buttons do not scale with CSS zoom; keep them aligned with the zoomed header. */
++export function syncNativeTitlebarButtons(win: BrowserWindow, zoomFactor: number): void {
++  if (process.platform === 'linux') {
++    syncLinuxTitleBarOverlay(win, zoomFactor)
++    return
++  }
+   if (process.platform !== 'darwin' || win.isDestroyed()) {
+     return
+   }
+diff --git a/src/main/window/presentation/linux-window-controls-overlay.ts b/src/main/window/presentation/linux-window-controls-overlay.ts
+new file mode 100644
+index 00000000000..867a3684083
+--- /dev/null
++++ b/src/main/window/presentation/linux-window-controls-overlay.ts
+@@ -0,0 +1,39 @@
++import { nativeTheme, type BrowserWindow } from 'electron'
++
++// Matches --app-header-height in main.css; the overlay is sized in window DIP, so it scales with UI zoom.
++const LINUX_TITLEBAR_CSS_HEIGHT = 36
++// Fully transparent (#00000000) paints black on Linux; one unit of red keeps the header showing through.
++const OVERLAY_COLOR = '#01000000'
++
++const overlayWindows = new WeakSet<BrowserWindow>()
++
++function overlayOptions(zoomFactor: number): Electron.TitleBarOverlayOptions {
++  return {
++    color: OVERLAY_COLOR,
++    height: Math.round(LINUX_TITLEBAR_CSS_HEIGHT * zoomFactor),
++    symbolColor: nativeTheme.shouldUseDarkColors ? '#f8fafc' : '#1f2937'
++  }
++}
++
++/** Native GTK caption buttons over Orca's header, placed by the desktop's button layout; tiling mode keeps the frameless close-only chrome. */
++export function linuxTitleBarOptions(
++  nativeCaptionOverlay: boolean
++): Pick<Electron.BrowserWindowConstructorOptions, 'frame' | 'titleBarStyle' | 'titleBarOverlay'> {
++  return nativeCaptionOverlay
++    ? { titleBarStyle: 'hidden', titleBarOverlay: overlayOptions(1) }
++    : { frame: false }
++}
++
++export function installLinuxTitleBarOverlay(win: BrowserWindow): void {
++  overlayWindows.add(win)
++  const onThemeUpdated = (): void => syncLinuxTitleBarOverlay(win, win.webContents.getZoomFactor())
++  nativeTheme.on('updated', onThemeUpdated)
++  win.once('closed', () => nativeTheme.removeListener('updated', onThemeUpdated))
++}
++
++export function syncLinuxTitleBarOverlay(win: BrowserWindow, zoomFactor: number): void {
++  if (!overlayWindows.has(win) || win.isDestroyed()) {
++    return
++  }
++  win.setTitleBarOverlay(overlayOptions(zoomFactor))
++}
+diff --git a/src/preload/api/app-api.ts b/src/preload/api/app-api.ts
+index 77b8a2bc40d..175912fb688 100644
+--- a/src/preload/api/app-api.ts
++++ b/src/preload/api/app-api.ts
+@@ -97,6 +97,8 @@ export type PlatformApi = {
+     displayServer: 'wayland' | 'x11' | null
+     /** Material this window was created with; secondary windows and the web client are 'off'. */
+     windowMaterial: WindowMaterial
++    /** Linux window drawing native caption buttons over the header (titleBarOverlay). */
++    nativeCaptionOverlay: boolean
+   }
+ }
+ 
+diff --git a/src/preload/api/platform-bridge.ts b/src/preload/api/platform-bridge.ts
+index 0eb3860fff9..389360262c1 100644
+--- a/src/preload/api/platform-bridge.ts
++++ b/src/preload/api/platform-bridge.ts
+@@ -1,5 +1,6 @@
+ import { getLinuxDisplayServer } from '../renderer/renderer-runtime'
+ import { parseWindowMaterialArgument } from '../../shared/app-lifecycle/windows/window-material'
++import { NATIVE_CAPTION_OVERLAY_ARGUMENT } from '../../shared/app-lifecycle/windows/native-caption-overlay-argument'
+ import type { PreloadApi } from '../api-types'
+ 
+ type PlatformInfo = ReturnType<PreloadApi['platform']['get']>
+@@ -16,7 +17,8 @@ function resolvePlatformInfo(): PlatformInfo {
+     arch: process.arch,
+     shell: process.env.SHELL?.trim() || process.env.ComSpec?.trim() || '',
+     displayServer: getLinuxDisplayServer(),
+-    windowMaterial: parseWindowMaterialArgument(process.argv)
++    windowMaterial: parseWindowMaterialArgument(process.argv),
++    nativeCaptionOverlay: process.argv.includes(NATIVE_CAPTION_OVERLAY_ARGUMENT)
+   })
+ }
+ 
+diff --git a/src/renderer/src/App.tsx b/src/renderer/src/App.tsx
+index ed8a20930ad..782804907a2 100644
+--- a/src/renderer/src/App.tsx
++++ b/src/renderer/src/App.tsx
+@@ -24,9 +24,11 @@ import {
+   WINDOW_CONTROLS_HEIGHT,
+   WINDOW_CONTROLS_WIDTH,
+   hasCustomTitleBar,
++  hasNativeCaptionOverlay,
+   isMac,
+   supportsLinuxTilingWindowMode
+ } from './app-shell/chrome/app-window-chrome'
++import { useWindowControlsOverlayInsets } from './app-shell/chrome/window-controls-overlay-insets'
+ import { useAppChromeLayout } from './app-shell/chrome/use-app-chrome-layout'
+ import { useAppSessionPersistence } from './app-shell/storage/use-app-session-persistence'
+ import { useAppShellServices } from './app-shell/use-app-shell-services'
+@@ -56,11 +58,19 @@ function App(): React.JSX.Element {
+   const tilingWindowMode = useAppStore(
+     (s) => supportsLinuxTilingWindowMode && s.settings?.linuxTilingWindowMode === true
+   )
+-  const windowControlsWidth = tilingWindowMode ? '46px' : WINDOW_CONTROLS_WIDTH
++  const overlayInsets = useWindowControlsOverlayInsets()
++  const windowControlsWidth = hasNativeCaptionOverlay
++    ? `${overlayInsets.right}px`
++    : tilingWindowMode
++      ? '46px'
++      : WINDOW_CONTROLS_WIDTH
+   const compactWorkspaceChrome = tilingWindowMode && layout.workspaceChromeActive
+-  const windowControlsHeight = compactWorkspaceChrome
+-    ? 'var(--workspace-tab-row-height)'
+-    : WINDOW_CONTROLS_HEIGHT
++  const windowControlsHeight = hasNativeCaptionOverlay
++    ? `${overlayInsets.right > 0 ? overlayInsets.height : 0}px`
++    : compactWorkspaceChrome
++      ? 'var(--workspace-tab-row-height)'
++      : WINDOW_CONTROLS_HEIGHT
++  const windowControlsLeftWidth = `${overlayInsets.left}px`
+   const layoutStyle: React.CSSProperties & Record<`--${string}`, string> = {
+     '--collapsed-sidebar-header-width': `${layout.collapsedSidebarHeaderWidth}px`,
+     ...(compactWorkspaceChrome && { '--app-header-height': windowControlsHeight })
+@@ -85,13 +95,14 @@ function App(): React.JSX.Element {
+   // App owns active-selection removal; the Space window only mirrors selection.
+   useEffect(() => installActiveWorktreeRemovalSuccessor(), [])
+ 
+-  // Portaled sheets/dialogs live outside .app-layout and need root offsets to clear Windows/Linux controls.
++  // Portaled sheets/dialogs live outside .app-layout and need root offsets to clear Windows/Linux controls on either edge.
+   useLayoutEffect(() => {
+     const root = document.documentElement.style
+     root.setProperty('--window-controls-width', windowControlsWidth)
+     root.setProperty('--window-controls-height', windowControlsHeight)
++    root.setProperty('--window-controls-left-width', windowControlsLeftWidth)
+     root.setProperty('--mac-traffic-lights-width', MAC_TRAFFIC_LIGHTS_WIDTH)
+-  }, [windowControlsHeight, windowControlsWidth])
++  }, [windowControlsHeight, windowControlsLeftWidth, windowControlsWidth])
+ 
+   const { cancelReturnFocusFrame } = floatingWorkspace
+   const setAppRootNode = useCallback(
+@@ -146,7 +157,9 @@ function App(): React.JSX.Element {
+       <PinnedTabCloseDialog />
+       <RunningTerminalCloseDialog />
+       {/* Electron drag hit-testing follows DOM order, ignoring z-index; render controls last to keep them clickable. */}
+-      {hasCustomTitleBar && <WindowControls closeOnly={tilingWindowMode} />}
++      {hasCustomTitleBar && !hasNativeCaptionOverlay && (
++        <WindowControls closeOnly={tilingWindowMode} />
++      )}
+     </div>
+   )
+ }
+diff --git a/src/renderer/src/app-shell/chrome/TitlebarLeftControls.tsx b/src/renderer/src/app-shell/chrome/TitlebarLeftControls.tsx
+index 3170b4668d6..8223a965112 100644
+--- a/src/renderer/src/app-shell/chrome/TitlebarLeftControls.tsx
++++ b/src/renderer/src/app-shell/chrome/TitlebarLeftControls.tsx
+@@ -20,7 +20,11 @@ import { useShortcutLabel } from '../../lib/keyboard/useShortcutLabel'
+ import { useAppStore } from '../../store/index'
+ import { showWorkspaceListThen } from '../../components/app-rail/app-rail-navigation'
+ import { selectAppRailVisible } from '../../components/app-rail/app-rail-layout'
+-import { hasCustomTitleBar, hasMacTrafficLights } from './app-window-chrome'
++import {
++  hasCustomTitleBar,
++  hasMacTrafficLights,
++  hasNativeCaptionOverlay
++} from './app-window-chrome'
+ import type { AppChromeLayout } from './use-app-chrome-layout'
+ import {
+   registerTitlebarSidebarToggle,
+@@ -148,6 +152,7 @@ export function TitlebarLeftControls({ layout }: { layout: AppChromeLayout }): R
+         ) : hasCustomTitleBar ? (
+           /* Replace native Windows/Linux chrome with logo and application-menu access. */
+           <>
++            {hasNativeCaptionOverlay && <div className="titlebar-caption-overlay-pad" />}
+             <img src={logo} alt="" aria-hidden className="titlebar-logo" />
+             <Tooltip>
+               <TooltipTrigger asChild>
+diff --git a/src/renderer/src/app-shell/chrome/app-window-chrome.ts b/src/renderer/src/app-shell/chrome/app-window-chrome.ts
+index f77e768c1b6..a825a9f3c69 100644
+--- a/src/renderer/src/app-shell/chrome/app-window-chrome.ts
++++ b/src/renderer/src/app-shell/chrome/app-window-chrome.ts
+@@ -13,7 +13,12 @@ const windowChrome = {
+   isWebClient: isPairedWebClientWindow()
+ }
+ export const hasCustomTitleBar = shouldRenderDesktopWindowChrome(windowChrome)
+-export const supportsLinuxTilingWindowMode = canUseLinuxTilingWindowMode(windowChrome)
++// Linux windows opened outside tiling mode draw native caption buttons over the header (Electron titleBarOverlay).
++export const hasNativeCaptionOverlay =
++  hasCustomTitleBar && window.api?.platform?.get().nativeCaptionOverlay === true
++// The window frame is fixed at creation, so tiling mode only applies to frameless windows.
++export const supportsLinuxTilingWindowMode =
++  canUseLinuxTilingWindowMode(windowChrome) && !hasNativeCaptionOverlay
+ 
+ // Offset surfaces by three 46px controls and their 36px titlebar.
+ export const WINDOW_CONTROLS_WIDTH = hasCustomTitleBar ? '138px' : '0px'
+diff --git a/src/renderer/src/app-shell/chrome/ui-zoom.ts b/src/renderer/src/app-shell/chrome/ui-zoom.ts
+index 4cede173645..fb761935ae1 100644
+--- a/src/renderer/src/app-shell/chrome/ui-zoom.ts
++++ b/src/renderer/src/app-shell/chrome/ui-zoom.ts
+@@ -1,6 +1,7 @@
+ import { uiZoomFactorFromLevel } from '../../../../shared/app-lifecycle/windows/ui-zoom-level'
+ 
+-const isMac = navigator.userAgent.includes('Mac')
++// Native macOS traffic lights and the Linux caption overlay are sized in window DIP.
++const isWindows = navigator.userAgent.includes('Windows')
+ 
+ /** Mirror UI zoom for fixed-DIP CSS compensation, including main.css traffic-light padding. */
+ const UI_ZOOM_FACTOR_CSS_VAR = '--ui-zoom-factor'
+@@ -17,7 +18,7 @@ export function windowDipToCssPx(dip: number): number {
+ 
+ function publishZoomFactor(zoomFactor: number): void {
+   document.documentElement.style.setProperty(UI_ZOOM_FACTOR_CSS_VAR, String(zoomFactor))
+-  if (isMac) {
++  if (!isWindows) {
+     window.api.ui.syncTrafficLights(zoomFactor)
+   }
+ }
+diff --git a/src/renderer/src/app-shell/chrome/window-controls-overlay-insets.ts b/src/renderer/src/app-shell/chrome/window-controls-overlay-insets.ts
+new file mode 100644
+index 00000000000..d8e3a242401
+--- /dev/null
++++ b/src/renderer/src/app-shell/chrome/window-controls-overlay-insets.ts
+@@ -0,0 +1,44 @@
++import { useSyncExternalStore } from 'react'
++
++export type WindowControlsOverlayInsets = { left: number; right: number; height: number }
++
++const NO_INSETS: WindowControlsOverlayInsets = { left: 0, right: 0, height: 0 }
++
++function overlay(): WindowControlsOverlay | null {
++  return typeof navigator === 'undefined' ? null : (navigator.windowControlsOverlay ?? null)
++}
++
++let cached = NO_INSETS
++function readInsets(): WindowControlsOverlayInsets {
++  const wco = overlay()
++  if (!wco?.visible) {
++    cached = NO_INSETS
++    return cached
++  }
++  // The rect is the free titlebar area in CSS px; the native buttons sit on either side of it.
++  const rect = wco.getTitlebarAreaRect()
++  const next = {
++    left: Math.round(rect.x),
++    right: Math.max(0, Math.round(document.documentElement.clientWidth - rect.right)),
++    height: Math.round(rect.height)
++  }
++  if (next.left !== cached.left || next.right !== cached.right || next.height !== cached.height) {
++    cached = next
++  }
++  return cached
++}
++
++function subscribe(listener: () => void): () => void {
++  const wco = overlay()
++  wco?.addEventListener('geometrychange', listener)
++  window.addEventListener('resize', listener)
++  return () => {
++    wco?.removeEventListener('geometrychange', listener)
++    window.removeEventListener('resize', listener)
++  }
++}
++
++/** Space the native caption buttons occupy at each edge of the header, following the desktop's button layout. */
++export function useWindowControlsOverlayInsets(): WindowControlsOverlayInsets {
++  return useSyncExternalStore(subscribe, readInsets, () => NO_INSETS)
++}
+diff --git a/src/renderer/src/assets/main.css b/src/renderer/src/assets/main.css
+index 6a1fd204ea3..b72b495d7be 100644
+--- a/src/renderer/src/assets/main.css
++++ b/src/renderer/src/assets/main.css
+@@ -1775,6 +1775,12 @@ html.native-shell .app-layout {
+   flex-shrink: 0;
+ }
+ 
++/* Clear native Linux caption buttons the desktop's button layout puts on the left. */
++.titlebar-caption-overlay-pad {
++  width: var(--window-controls-left-width, 0px);
++  flex-shrink: 0;
++}
++
+ /* Divide window-DIP viewport presets by live renderer zoom to match the CDP-emulated page width (STA-7568). */
+ .browser-page-preset-viewport {
+   width: calc(var(--browser-page-viewport-width) / var(--ui-zoom-factor, 1));
+diff --git a/src/renderer/src/components/settings/appearance/appearance-search.ts b/src/renderer/src/components/settings/appearance/appearance-search.ts
+index b9a7f4414ca..296e3d3fb81 100644
+--- a/src/renderer/src/components/settings/appearance/appearance-search.ts
++++ b/src/renderer/src/components/settings/appearance/appearance-search.ts
+@@ -242,7 +242,7 @@ export function getTilingWindowModeEntry(t: Translate = translate): SettingsSear
+     title: t('settings.appearance.tilingWindowMode.title', 'Tiling window manager mode'),
+     description: t(
+       'settings.appearance.tilingWindowMode.description',
+-      'Hide the minimize and maximize buttons and bring workspace tabs to the top edge. Move and resize the window with your window manager.'
++      'Hide the minimize and maximize buttons and bring workspace tabs to the top edge. Move and resize the window with your window manager. Requires restart.'
+     ),
+     keywords: [
+       ...translateSearchKeyword(
+diff --git a/src/renderer/src/env.d.ts b/src/renderer/src/env.d.ts
+index 46b8648faef..b836940ea3c 100644
+--- a/src/renderer/src/env.d.ts
++++ b/src/renderer/src/env.d.ts
+@@ -147,6 +147,15 @@ declare global {
+         getWorker(workerId: string, label: string): Worker
+       }
+     | undefined
++  /** Chromium's Window Controls Overlay API; TypeScript's DOM lib does not ship it yet. */
++  type WindowControlsOverlay = EventTarget & {
++    readonly visible: boolean
++    getTitlebarAreaRect(): DOMRect
++  }
++  // oxlint-disable-next-line typescript-eslint/consistent-type-definitions -- declaration merging requires interface
++  interface Navigator {
++    readonly windowControlsOverlay?: WindowControlsOverlay
++  }
+   // oxlint-disable-next-line typescript-eslint/consistent-type-definitions -- declaration merging requires interface
+   interface Window {
+     __paneManagers?: Map<string, PaneManager>
+diff --git a/src/renderer/src/i18n/locales/de.json b/src/renderer/src/i18n/locales/de.json
+index d8b4b1be916..4785801c445 100644
+--- a/src/renderer/src/i18n/locales/de.json
++++ b/src/renderer/src/i18n/locales/de.json
+@@ -990,7 +990,7 @@
+       },
+       "tilingWindowMode": {
+         "title": "Modus für Tiling-Fenstermanager",
+-        "description": "Blendet die Schaltflächen zum Minimieren und Maximieren aus und verschiebt die Arbeitsbereich-Tabs an den oberen Rand. Verschiebe und skaliere das Fenster mit deinem Fenstermanager."
++        "description": "Blendet die Schaltflächen zum Minimieren und Maximieren aus und verschiebt die Arbeitsbereich-Tabs an den oberen Rand. Verschiebe und skaliere das Fenster mit deinem Fenstermanager. Neustart erforderlich."
+       },
+       "reduceVisualEffects": {
+         "description": "Schaltet die Unschärfe hinter Dialogen und Menüs sowie nach einem Neustart die Fenstertransparenz aus. Hilft bei Remote-Desktops und Computern ohne GPU.",
+diff --git a/src/renderer/src/i18n/locales/en.json b/src/renderer/src/i18n/locales/en.json
+index 503bd824f50..1ab095751fb 100644
+--- a/src/renderer/src/i18n/locales/en.json
++++ b/src/renderer/src/i18n/locales/en.json
+@@ -990,7 +990,7 @@
+       },
+       "tilingWindowMode": {
+         "title": "Tiling window manager mode",
+-        "description": "Hide the minimize and maximize buttons and bring workspace tabs to the top edge. Move and resize the window with your window manager."
++        "description": "Hide the minimize and maximize buttons and bring workspace tabs to the top edge. Move and resize the window with your window manager. Requires restart."
+       },
+       "reduceVisualEffects": {
+         "description": "Turn off blur behind dialogs and menus, and window translucency after a restart. Helps remote desktops and machines without a GPU.",
+diff --git a/src/renderer/src/i18n/locales/es.json b/src/renderer/src/i18n/locales/es.json
+index 20576b22411..6bae9ec90a5 100644
+--- a/src/renderer/src/i18n/locales/es.json
++++ b/src/renderer/src/i18n/locales/es.json
+@@ -246,7 +246,7 @@
+       },
+       "tilingWindowMode": {
+         "title": "Modo de gestor de ventanas en mosaico",
+-        "description": "Oculta los botones de minimizar y maximizar y lleva las pestañas de espacios de trabajo al borde superior. Mueve y cambia el tamaño de la ventana con tu gestor de ventanas."
++        "description": "Oculta los botones de minimizar y maximizar y lleva las pestañas de espacios de trabajo al borde superior. Mueve y cambia el tamaño de la ventana con tu gestor de ventanas. Requiere reiniciar."
+       },
+       "reduceVisualEffects": {
+         "description": "Desactiva el desenfoque detrás de diálogos y menús, y la translucidez de la ventana tras reiniciar. Ayuda en escritorios remotos y equipos sin GPU.",
+diff --git a/src/renderer/src/i18n/locales/fr.json b/src/renderer/src/i18n/locales/fr.json
+index 534e345ac92..b7fded4e77d 100644
+--- a/src/renderer/src/i18n/locales/fr.json
++++ b/src/renderer/src/i18n/locales/fr.json
+@@ -624,7 +624,7 @@
+       },
+       "tilingWindowMode": {
+         "title": "Mode gestionnaire de fenêtres en mosaïque",
+-        "description": "Masquer les boutons Réduire et Agrandir et placer les onglets des espaces de travail en haut. Déplacez et redimensionnez la fenêtre avec votre gestionnaire de fenêtres."
++        "description": "Masquer les boutons Réduire et Agrandir et placer les onglets des espaces de travail en haut. Déplacez et redimensionnez la fenêtre avec votre gestionnaire de fenêtres. Nécessite un redémarrage."
+       },
+       "reduceVisualEffects": {
+         "description": "Désactiver le flou derrière les boîtes de dialogue et les menus, et la translucidité de la fenêtre après un redémarrage. Utile pour les bureaux à distance et les machines sans GPU.",
+diff --git a/src/renderer/src/i18n/locales/ja.json b/src/renderer/src/i18n/locales/ja.json
+index af36051f324..8d0c3181f9d 100644
+--- a/src/renderer/src/i18n/locales/ja.json
++++ b/src/renderer/src/i18n/locales/ja.json
+@@ -246,7 +246,7 @@
+       },
+       "tilingWindowMode": {
+         "title": "タイル型ウィンドウマネージャーモード",
+-        "description": "最小化ボタンと最大化ボタンを非表示にし、ワークスペースのタブを上端に移動します。ウィンドウの移動とサイズ変更はウィンドウマネージャーで行います。"
++        "description": "最小化ボタンと最大化ボタンを非表示にし、ワークスペースのタブを上端に移動します。ウィンドウの移動とサイズ変更はウィンドウマネージャーで行います。再起動が必要です。"
+       },
+       "reduceVisualEffects": {
+         "description": "ダイアログやメニューの背景のぼかしをオフにし、再起動後はウィンドウの半透明効果もオフにします。リモートデスクトップや GPU のないマシンで役立ちます。",
+diff --git a/src/renderer/src/i18n/locales/ko.json b/src/renderer/src/i18n/locales/ko.json
+index d3ee9f40cdd..24b55ed007a 100644
+--- a/src/renderer/src/i18n/locales/ko.json
++++ b/src/renderer/src/i18n/locales/ko.json
+@@ -246,7 +246,7 @@
+       },
+       "tilingWindowMode": {
+         "title": "바둑판식 창 관리자 모드",
+-        "description": "최소화·최대화 버튼을 숨기고 워크스페이스 탭을 맨 위쪽 가장자리로 옮깁니다. 창 이동과 크기 조절은 창 관리자로 하세요."
++        "description": "최소화·최대화 버튼을 숨기고 워크스페이스 탭을 맨 위쪽 가장자리로 옮깁니다. 창 이동과 크기 조절은 창 관리자로 하세요. 다시 시작해야 합니다."
+       },
+       "reduceVisualEffects": {
+         "description": "대화상자와 메뉴 뒤의 흐림 효과를 끄고, 다시 시작한 뒤 창 반투명 효과도 끕니다. 원격 데스크톱이나 GPU가 없는 컴퓨터에서 도움이 됩니다.",
+diff --git a/src/renderer/src/i18n/locales/pt.json b/src/renderer/src/i18n/locales/pt.json
+index e778462155e..643b6287f31 100644
+--- a/src/renderer/src/i18n/locales/pt.json
++++ b/src/renderer/src/i18n/locales/pt.json
+@@ -1771,7 +1771,7 @@
+       },
+       "tilingWindowMode": {
+         "title": "Modo de gerenciador de janelas lado a lado",
+-        "description": "Oculta os botões de minimizar e maximizar e leva as abas dos espaços de trabalho para a borda superior. Mova e redimensione a janela com o seu gerenciador de janelas."
++        "description": "Oculta os botões de minimizar e maximizar e leva as abas dos espaços de trabalho para a borda superior. Mova e redimensione a janela com o seu gerenciador de janelas. Requer reinício."
+       },
+       "reduceVisualEffects": {
+         "description": "Desative o desfoque atrás de caixas de diálogo e menus e a translucidez da janela após reiniciar. Ajuda desktops e máquinas remotas sem GPU.",
+diff --git a/src/renderer/src/i18n/locales/ru.json b/src/renderer/src/i18n/locales/ru.json
+index 8c2129770da..54b2d4bf799 100644
+--- a/src/renderer/src/i18n/locales/ru.json
++++ b/src/renderer/src/i18n/locales/ru.json
+@@ -1046,7 +1046,7 @@
+       },
+       "tilingWindowMode": {
+         "title": "Режим тайлингового оконного менеджера",
+-        "description": "Скрывает кнопки сворачивания и разворачивания и переносит вкладки рабочих пространств к верхнему краю. Перемещайте окно и меняйте его размер через оконный менеджер."
++        "description": "Скрывает кнопки сворачивания и разворачивания и переносит вкладки рабочих пространств к верхнему краю. Перемещайте окно и меняйте его размер через оконный менеджер. Требуется перезапуск."
+       },
+       "reduceVisualEffects": {
+         "description": "Отключить размытие за диалогами и меню, а после перезапуска — прозрачность окна. Помогает на удалённых рабочих столах и компьютерах без GPU.",
+diff --git a/src/renderer/src/i18n/locales/tr.json b/src/renderer/src/i18n/locales/tr.json
+index 5b3e61d1ad4..83ea5795fc7 100644
+--- a/src/renderer/src/i18n/locales/tr.json
++++ b/src/renderer/src/i18n/locales/tr.json
+@@ -990,7 +990,7 @@
+       },
+       "tilingWindowMode": {
+         "title": "Döşemeli pencere yöneticisi modu",
+-        "description": "Simge durumuna küçültme ve ekranı kaplama düğmelerini gizler, çalışma alanı sekmelerini üst kenara taşır. Pencereyi pencere yöneticinizle taşıyıp yeniden boyutlandırın."
++        "description": "Simge durumuna küçültme ve ekranı kaplama düğmelerini gizler, çalışma alanı sekmelerini üst kenara taşır. Pencereyi pencere yöneticinizle taşıyıp yeniden boyutlandırın. Yeniden başlatma gerektirir."
+       },
+       "reduceVisualEffects": {
+         "description": "Yeniden başlatınca iletişim kutularının ve menülerin arkasındaki bulanıklığı ve pencere saydamlığını kapatır. Uzak masaüstlerinde ve GPU’su olmayan cihazlarda yardımcı olur.",
+diff --git a/src/renderer/src/i18n/locales/zh-Hant.json b/src/renderer/src/i18n/locales/zh-Hant.json
+index ba3d07dba3f..bd9ccbd6694 100644
+--- a/src/renderer/src/i18n/locales/zh-Hant.json
++++ b/src/renderer/src/i18n/locales/zh-Hant.json
+@@ -962,7 +962,7 @@
+       },
+       "tilingWindowMode": {
+         "title": "平鋪式視窗管理員模式",
+-        "description": "隱藏最小化和最大化按鈕，並將工作區分頁移到頂端邊緣。請使用你的視窗管理員移動視窗及調整其大小。"
++        "description": "隱藏最小化和最大化按鈕，並將工作區分頁移到頂端邊緣。請使用你的視窗管理員移動視窗及調整其大小。需要重新啟動。"
+       },
+       "reduceVisualEffects": {
+         "description": "關閉對話方塊和選單後方的模糊效果，並在重新啟動後關閉視窗半透明效果。有助於遠端桌面和沒有 GPU 的電腦。",
+diff --git a/src/renderer/src/i18n/locales/zh.json b/src/renderer/src/i18n/locales/zh.json
+index 04a62347c1c..3dce7563777 100644
+--- a/src/renderer/src/i18n/locales/zh.json
++++ b/src/renderer/src/i18n/locales/zh.json
+@@ -246,7 +246,7 @@
+       },
+       "tilingWindowMode": {
+         "title": "平铺式窗口管理器模式",
+-        "description": "隐藏最小化和最大化按钮，并将工作区标签页移到顶部边缘。使用你的窗口管理器移动窗口和调整窗口大小"
++        "description": "隐藏最小化和最大化按钮，并将工作区标签页移到顶部边缘。使用你的窗口管理器移动窗口和调整窗口大小。需要重启"
+       },
+       "reduceVisualEffects": {
+         "description": "关闭对话框和菜单背后的模糊效果，并在重启后关闭窗口半透明效果，适用于远程桌面和没有 GPU 的计算机",
+diff --git a/src/renderer/src/web/preload-api/host-capabilities/web-platform-api.ts b/src/renderer/src/web/preload-api/host-capabilities/web-platform-api.ts
+index 78569a1d1b6..d8cb413b658 100644
+--- a/src/renderer/src/web/preload-api/host-capabilities/web-platform-api.ts
++++ b/src/renderer/src/web/preload-api/host-capabilities/web-platform-api.ts
+@@ -10,7 +10,8 @@ export function createWebPlatformApi(): Partial<PreloadApi> {
+         arch: '',
+         shell: '',
+         displayServer: null,
+-        windowMaterial: 'off'
++        windowMaterial: 'off',
++        nativeCaptionOverlay: false
+       })
+     }
+   }
+diff --git a/src/shared/app-lifecycle/windows/native-caption-overlay-argument.ts b/src/shared/app-lifecycle/windows/native-caption-overlay-argument.ts
+new file mode 100644
+index 00000000000..06d060cac71
+--- /dev/null
++++ b/src/shared/app-lifecycle/windows/native-caption-overlay-argument.ts
+@@ -0,0 +1,2 @@
++/** Marks a window created with Electron's titleBarOverlay; the overlay hides in fullscreen, so the renderer cannot probe it reliably. */
++export const NATIVE_CAPTION_OVERLAY_ARGUMENT = '--orca-native-caption-overlay'
