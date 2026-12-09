@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE pkgmetadata SYSTEM "https://www.gentoo.org/dtd/metadata.dtd">
+<pkgmetadata>
+	<maintainer type="person">
+		<email>chengrui0727@gmail.com</email>
+		<name>JC Zhang</name>
+	</maintainer>
+	<longdescription lang="en">
+		T3 Code is an Electron desktop app for coding agents (Claude Code,
+		Codex and others): it runs them in your projects, shows their changes,
+		and lets you continue threads from the web or mobile app. This package
+		repacks the upstream .deb into /opt/t3code and turns off the in-app
+		updater.
+	</longdescription>
+	<upstream>
+		<remote-id type="github">pingdotgg/t3code</remote-id>
+		<bugs-to>https://github.com/pingdotgg/t3code/issues</bugs-to>
+		<changelog>https://github.com/pingdotgg/t3code/releases</changelog>
+	</upstream>
+</pkgmetadata>
