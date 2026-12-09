@@ -9,8 +9,8 @@
 		T3 Code is an Electron desktop app for coding agents (Claude Code,
 		Codex and others): it runs them in your projects, shows their changes,
 		and lets you continue threads from the web or mobile app. This package
-		repacks the upstream .deb into /opt/t3code and turns off the in-app
-		updater.
+		repacks the upstream .deb into /opt/t3code, turns off the in-app
+		updater, and sets T3CODE_TELEMETRY_ENABLED=false by default.
 	</longdescription>
 	<upstream>
 		<remote-id type="github">pingdotgg/t3code</remote-id>

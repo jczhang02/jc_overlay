@@ -81,12 +81,21 @@ src_install() {
 	# user namespaces are unavailable.
 	fperms 4755 /opt/t3code/chrome-sandbox
 	dosym -r /opt/t3code/t3code /usr/bin/t3code
+
+	# Turn product usage events off by default, as nixpkgs does; upstream has
+	# no setting for it. The server reads this variable, and the desktop app
+	# also takes it from the login shell. A later export in the user's
+	# profile overrides it.
+	newenvd - 90${PN} <<< 'T3CODE_TELEMETRY_ENABLED="false"'
 }
 
 pkg_postinst() {
 	xdg_pkg_postinst
 
 	elog "Automatic updates are disabled; update T3 Code through portage."
+	elog "Telemetry is off by default through /etc/env.d/90${PN}. Log in again"
+	elog "for it to apply. To turn it on, export T3CODE_TELEMETRY_ENABLED=true"
+	elog "in your shell profile."
 	elog "T3 Code drives agent CLIs such as Claude Code or Codex. Install at"
 	elog "least one, or set one up from the Welcome page on first launch."
 
