@@ -505,7 +505,9 @@ src_unpack() {
 src_prepare() {
 	eapply_user
 	cargo_src_configure
-	sed -i "${S}/Cargo.toml" -e 's/strip = true/strip = false/'
+	sed -i "${S}/Cargo.toml" \
+		-e 's/strip = true/strip = false/' \
+		-e 's/"embed-freetype", //' || die
 
 	export SKIA_SOURCE_DIR="${WORKDIR}/skia-${SKIA_PV}"
 	export SKIA_GN_COMMAND="gn"
