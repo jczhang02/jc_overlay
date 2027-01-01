@@ -75,7 +75,10 @@ src_install() {
 	# it names the original install path.
 	rm opt/t3code/resources/apparmor-profile || die
 
-	sed -i -e 's|^Exec=.*|Exec=t3code %U|' usr/share/applications/t3code.desktop || die
+	sed -i \
+		-e 's|^Name=T3 Code (Beta)$|Name=T3 Code|' \
+		-e 's|^Exec=.*|Exec=t3code %U|' \
+		usr/share/applications/t3code.desktop || die
 
 	# Upstream postinst: the sandbox helper needs setuid where unprivileged
 	# user namespaces are unavailable.
